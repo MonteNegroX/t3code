@@ -303,6 +303,7 @@ export const make = Effect.gen(function* () {
       base64FileTransfer: true,
       windowsDrivePaths,
       triage: true,
+      promptImprovement: true,
       oneTimeSchedules: true,
       freshContext: true,
       scheduledTaskThreadModes: true,

@@ -523,6 +523,11 @@ import {
   ProjectCloneSubscribeInput,
 } from "./projectClone.ts";
 import {
+  PromptImprovementError,
+  PromptImprovementInput,
+  PromptImprovementResult,
+} from "./promptImprovement.ts";
+import {
   SourceControlCloneRepositoryInput,
   SourceControlCloneRepositoryResult,
   SourceControlDiscoveryResult,
@@ -706,6 +711,7 @@ export const WS_METHODS = {
   serverReportClientError: "server.reportClientError",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverPrepareTriage: "server.prepareTriage",
+  serverImprovePrompt: "server.improvePrompt",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
@@ -1364,6 +1370,12 @@ const WsServerPrepareTriageRpc = Rpc.make(WS_METHODS.serverPrepareTriage, {
   payload: ServerPrepareTriageInput,
   success: ServerPrepareTriageResult,
   error: Schema.Union([ServerPrepareTriageError, EnvironmentAuthorizationError]),
+});
+
+const WsServerImprovePromptRpc = Rpc.make(WS_METHODS.serverImprovePrompt, {
+  payload: PromptImprovementInput,
+  success: PromptImprovementResult,
+  error: Schema.Union([PromptImprovementError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
@@ -2901,6 +2913,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerReportClientErrorRpc,
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
+  WsServerImprovePromptRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerGetWrappedHistoryRpc,

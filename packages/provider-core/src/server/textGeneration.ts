@@ -121,7 +121,22 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+export interface ImprovedPromptGenerationInput {
+  cwd: string;
+  prompt: string;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+export interface ImprovedPromptGenerationResult {
+  prompt: string;
+}
+
 export interface ProviderTextGeneration {
+  readonly generateImprovedPrompt: (
+    input: ImprovedPromptGenerationInput,
+  ) => Effect.Effect<ImprovedPromptGenerationResult, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

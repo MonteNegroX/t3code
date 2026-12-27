@@ -25,6 +25,7 @@ import { isMuseUsageLimitFailure } from "./usageLimits.ts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import {
   generatedThreadTitle,
+  ImprovedPromptOutput,
   investigationUnsupported,
   timeoutResponse,
   TranscriptionPostProcessingOutput,
@@ -398,6 +399,16 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
         modelSelection: input.modelSelection,
       });
     });
+  const generateImprovedPrompt: ProviderTextGeneration["generateImprovedPrompt"] = Effect.fn(
+    "MuseTextGeneration.generateImprovedPrompt",
+  )(function* (input) {
+    return yield* runMuseJson({
+      operation: "generateImprovedPrompt",
+      prompt: input.prompt,
+      outputSchema: ImprovedPromptOutput,
+      modelSelection: input.modelSelection,
+    });
+  });
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = () =>
     Effect.fail(investigationUnsupported("generateReviewGuide", "Muse Code"));
   return {
@@ -407,5 +418,6 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generateImprovedPrompt,
   } satisfies ProviderTextGeneration;
 });

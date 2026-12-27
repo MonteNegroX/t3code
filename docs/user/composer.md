@@ -91,6 +91,16 @@ After a turn completes, the empty composer shows a predicted next message (tab c
 - Each suggestion uses one cached request against your plan's usage. Predictions never run tools.
 - Open threads may need a restart to pick up a change to the setting. Codex needs CLI version 0.165+ (update in **Settings → Providers**).
 
+## Improve a prompt
+
+On web and desktop, click **Improve prompt** beside the attach button to fix typos and broken phrases in your draft. The arrow next to it also offers **Rephrase as a full prompt**, which turns a rough note into a clear, structured request.
+
+- Nothing is sent to the agent until you send the message. The new text replaces your draft, and **Undo** puts the old one back.
+- Click the button again or press `Esc` to cancel. Editing the draft also cancels.
+- If the reply is cut short, or loses an attachment, mention, link or code, your draft stays as it was.
+
+It uses your [text generation model](./text-generation.md). **Rephrase** also sends the names of attached files and the start of the last three messages.
+
 ## Edit an earlier prompt
 
 On web and desktop, select **Edit from here** under a sent message to rewind the conversation to before that message and return it to the composer:

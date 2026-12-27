@@ -29,6 +29,11 @@ export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: 
 const TRANSCRIPTION_JSON_REPLY_INSTRUCTION =
   'Return only a JSON object with a single "transcription" string containing the cleaned transcript. This response format overrides any output-format instructions above. Do not include Markdown fences or commentary.';
 
+export const ImprovedPromptOutput = Schema.Struct({ prompt: Schema.String });
+
+const IMPROVED_PROMPT_JSON_REPLY_INSTRUCTION =
+  'Return only a JSON object with a single "prompt" string containing the edited draft. Do not include Markdown fences around the object or commentary.';
+
 export type Operation = keyof ProviderTextGeneration;
 
 export interface Request<S extends Schema.Top> {
@@ -235,6 +240,20 @@ export function fromRunner(
       });
     });
 
+  const generateImprovedPrompt: ProviderTextGeneration["generateImprovedPrompt"] = Effect.fn(
+    `${name}.generateImprovedPrompt`,
+  )(function* (input) {
+    return yield* run({
+      operation: "generateImprovedPrompt",
+      cwd: input.cwd,
+      prompt: options?.enforcesOutputSchema
+        ? input.prompt
+        : `${input.prompt}\n\n${IMPROVED_PROMPT_JSON_REPLY_INSTRUCTION}`,
+      outputSchema: ImprovedPromptOutput,
+      modelSelection: input.modelSelection,
+    });
+  });
+
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = Effect.fn(
     `${name}.generateReviewGuide`,
   )(function* (input) {
@@ -254,5 +273,6 @@ export function fromRunner(
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generateImprovedPrompt,
   } satisfies ProviderTextGeneration;
 }
