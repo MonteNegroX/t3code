@@ -8,6 +8,7 @@ import { invalidatePendingSubmit } from "./preparingComposerImages";
 class PendingDraftWork {
   private readonly counts = new Map<string, number>();
   private readonly skillTextReads = new Set<string>();
+  private readonly promptImprovements = new Set<string>();
   private readonly waiters = new Map<string, Set<() => void>>();
 
   begin(draftKey: string): void {
@@ -63,6 +64,22 @@ class PendingDraftWork {
     }
   }
 
+  /** Holds the send until the improved text replaces the draft or the run ends without one. */
+  async improvePrompt<A>(draftKey: string, improve: () => Promise<A>): Promise<A> {
+    this.begin(draftKey);
+    this.promptImprovements.add(draftKey);
+    try {
+      return await improve();
+    } finally {
+      this.promptImprovements.delete(draftKey);
+      this.end(draftKey);
+    }
+  }
+
+  improvingPrompt(draftKey: string): boolean {
+    return this.promptImprovements.has(draftKey);
+  }
+
   readingSkillText(draftKey: string): boolean {
     return this.skillTextReads.has(draftKey);
   }
@@ -84,6 +101,14 @@ export function notifyIfDraftWorkPending(draftKey: string, resolve: MessageResol
     return true;
   }
   if (!pendingDraftWork.has(draftKey)) return false;
+  if (pendingDraftWork.improvingPrompt(draftKey)) {
+    toastManager.add({
+      type: "info",
+      title: resolve(msg("Still improving this prompt.")),
+      description: resolve(msg("Press Esc to cancel, or send it once the new text appears.")),
+    });
+    return true;
+  }
   toastManager.add(
     pendingDraftWork.readingSkillText(draftKey)
       ? {

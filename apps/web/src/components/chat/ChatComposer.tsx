@@ -67,7 +67,10 @@ import {
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -287,6 +290,7 @@ import {
   ComposerQueuedAttachmentRow,
   ComposerRestingImagePreviews,
 } from "./ComposerAttachmentStrip";
+import { ComposerImproveButton } from "./ComposerImproveButton";
 import {
   CollapsedComposerStopAction,
   ComposerPrimaryActions,
@@ -397,6 +401,7 @@ import {
 } from "../../state/runtimeModeLimits";
 import { useComposerProviderModel } from "./useComposerProviderModel";
 import { useComposerImageGroups } from "./useComposerImageGroups";
+import { useComposerPromptImprovement } from "./useComposerPromptImprovement";
 import { type QueuedMessageStashMove, useComposerStash } from "./useComposerStash";
 import { useComposerContextImport } from "./useComposerContextImport";
 import {
@@ -540,6 +545,7 @@ export interface ChatComposerProps {
   activeThread: Thread | undefined;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
   readPromptHistory: () => ComposerPromptHistory;
+  readTurnItems: () => ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
   forceExpandedOnMobile: boolean;
   projectSelectionRequired: boolean;
 
@@ -772,6 +778,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeThread,
     activeThreadRuns,
     readPromptHistory,
+    readTurnItems,
     forceExpandedOnMobile,
     projectSelectionRequired,
     phase,
@@ -2487,6 +2494,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activePendingUserInput.requestId,
       activePendingUserInput.questions,
     );
+  const promptImprovement = useComposerPromptImprovement({
+    environmentId,
+    projectId: activeProjectId,
+    draftKey: attachmentTargetKey,
+    prompt,
+    attachments: [...composerImages, ...composerFiles],
+    readDraft: () => readComposerSnapshotStable().value,
+    readTurnItems,
+    replaceDraft: (expected, text) =>
+      applyPromptReplacementStable(0, expected.length, text, { expectedText: expected }),
+  });
   const pendingPrimaryAction = activePendingProgress
     ? {
         questionIndex: activePendingProgress.questionIndex,
@@ -2539,7 +2557,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // The pending Submit button follows the answer's own blockers, matching submitComposer.
   const primaryActionSendDisabledReason =
     (activePendingProgress ? attachmentBlockReason : sendDisabledReason) ??
-    (speechInput.preparing ? gt`Preparing voice input` : null);
+    (speechInput.preparing ? gt`Preparing voice input` : null) ??
+    (promptImprovement.running ? gt`Improving prompt` : null);
   const primaryActionEnvironmentUnavailable =
     environmentUnavailable !== null ||
     (!activePendingProgress && (noProviderAvailable || projectSelectionRequired));
@@ -3360,6 +3379,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const onComposerCommandKey = (key: string, event: KeyboardEvent, isTaskItem?: boolean) => {
     if (key === "Escape" && composerSendHeld && !event.isComposing) {
       cancelHeldSend();
+      return true;
+    }
+    if (key === "Escape" && promptImprovement.running && !event.isComposing) {
+      promptImprovement.cancel();
       return true;
     }
     return composerCommandKeyHandler({
@@ -5042,6 +5065,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
       />
     ) : null;
+  const composerImproveButton =
+    promptImprovement.available &&
+    !dictationDisabled &&
+    !voiceInputActive &&
+    !activePendingProgress &&
+    prompt.trim() !== "" ? (
+      <ComposerImproveButton
+        running={promptImprovement.running}
+        canUndo={promptImprovement.canUndo}
+        onStart={(mode) => void promptImprovement.start(mode)}
+        onCancel={promptImprovement.cancel}
+        onUndo={promptImprovement.undo}
+      />
+    ) : null;
   // Resolved outside the footer's JSX: inline, the prompt becomes a dependency of the whole footer and every typed character rebuilds it.
   const alternateSendShortcutLabel = shortcutLabelForCommand(
     keybindings,
@@ -5067,12 +5104,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onKeyDown={(event) => {
         if (
           event.key === "Escape" &&
-          composerSendHeld &&
+          (composerSendHeld || promptImprovement.running) &&
           !event.defaultPrevented &&
           !event.nativeEvent.isComposing
         ) {
           event.preventDefault();
-          cancelHeldSend();
+          if (composerSendHeld) cancelHeldSend();
+          else promptImprovement.cancel();
         }
       }}
       onFocusCapture={(event) => {
@@ -5525,7 +5563,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     "hidden sm:flex",
                 )}
               >
-                {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
+                {composerAttachButton || composerImproveButton ? (
+                  <div className="me-2 flex items-center">
+                    {composerAttachButton}
+                    {composerImproveButton}
+                  </div>
+                ) : null}
                 {keys.length > 0 ? (
                   <Button
                     type="button"
