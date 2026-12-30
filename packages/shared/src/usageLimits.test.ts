@@ -3,6 +3,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -21,6 +22,7 @@ import {
   paceRemainingPercent,
   usageLimitDisplayPercent,
   resolveNewThreadModelSelection,
+  routeSubscriptions,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
 
@@ -140,8 +142,8 @@ describe("new thread model fallback", () => {
     });
     expect(result).toEqual(
       expectedWindow
-        ? { selection, fallback: { provider: claude, resetsAt } }
-        : { selection: fallback, fallback: null },
+        ? { selection, fallback: { provider: claude, resetsAt }, routed: false }
+        : { selection: fallback, fallback: null, routed: false },
     );
     expect(exhaustedUsageWindow(claude, now)).toEqual(expectedWindow);
   });
@@ -227,6 +229,189 @@ describe("new thread model fallback", () => {
       ).toEqual(usesFallback ? fallback : defaultSelection);
     },
   );
+});
+
+describe("subscription routing", () => {
+  const DAY = 24 * 60 * 60_000;
+  const capabilities = { optionDescriptors: [] };
+  const model = (slug: string, isDefault = false) => ({
+    slug,
+    name: slug,
+    isCustom: false,
+    isDefault,
+    capabilities,
+  });
+  /** A weekly allowance with `left` percent remaining that resets in `days`. */
+  const subscription = (
+    id: string,
+    driver: string,
+    left: number,
+    days: number,
+    overrides: Partial<ServerProvider> = {},
+    sessionLeft = 90,
+  ) =>
+    provider({
+      instanceId: ProviderInstanceId.make(id),
+      driver: ProviderDriverKind.make(driver),
+      models: driver === "claudeAgent" ? [model("opus", true)] : [model("astra", true)],
+      usageLimits: {
+        checkedAt: "2026-09-03T11:55:00.000Z",
+        windows: [
+          { ...window, usedPercent: 100 - sessionLeft },
+          {
+            id: "secondary",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 100 - left,
+            windowDurationMins: 10_080,
+            resetsAt: DateTime.formatIso(DateTime.makeUnsafe(now + days * DAY)),
+          },
+        ],
+      },
+      ...overrides,
+    });
+  const codex = { instanceId: ProviderInstanceId.make("codex"), model: "astra" };
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    providerInstances: Object.fromEntries(
+      ["codex", "claude", "business", "fresh", "behind"].map((id) => [
+        ProviderInstanceId.make(id),
+        { driver: ProviderDriverKind.make(id === "claude" ? "claudeAgent" : "codex") },
+      ]),
+    ),
+  };
+  const claude = subscription("claude", "claudeAgent", 82, 0.5);
+  const route = (
+    providers: ReadonlyArray<ServerProvider>,
+    smartRouting: Partial<typeof DEFAULT_SERVER_SETTINGS.smartRouting> = {},
+  ) =>
+    routeSubscriptions({
+      providers,
+      settings: {
+        ...settings,
+        smartRouting: { ...DEFAULT_SERVER_SETTINGS.smartRouting, mode: "auto", ...smartRouting },
+      },
+      projectId: null,
+      current: codex,
+      now,
+    }).target?.provider.instanceId;
+
+  it("ranks by headroom, not by what is left", () => {
+    const { candidates } = routeSubscriptions({
+      providers: [
+        subscription("fresh", "codex", 98, 6.9),
+        subscription("behind", "codex", 60, 6),
+        claude,
+      ],
+      settings,
+      projectId: null,
+      current: codex,
+      now,
+    });
+    expect(candidates.map(({ provider, headroom }) => [provider.instanceId, headroom])).toEqual([
+      ["claude", 75],
+      ["fresh", -1],
+      ["behind", -26],
+    ]);
+  });
+  it.each([
+    [
+      "moves to a clearly better subscription",
+      [subscription("codex", "codex", 50, 5), claude],
+      {},
+      "claude",
+    ],
+    [
+      "stays when the lead is small",
+      [subscription("codex", "codex", 82, 1.2), claude],
+      {},
+      undefined,
+    ],
+    [
+      "leaves a session inside the reserve",
+      [subscription("codex", "codex", 82, 0.5, {}, 10), claude],
+      {},
+      "claude",
+    ],
+    [
+      "spends the reserve when told to",
+      [subscription("codex", "codex", 82, 0.5, {}, 10), claude],
+      { keepReserve: false },
+      undefined,
+    ],
+    [
+      "skips an excluded subscription",
+      [subscription("codex", "codex", 50, 5), claude],
+      { excludedInstanceIds: [claude.instanceId] },
+      undefined,
+    ],
+    [
+      "gives no advice on a chosen subscription that is excluded",
+      [subscription("codex", "codex", 12, 5), claude],
+      { mode: "suggest" as const, excludedInstanceIds: [ProviderInstanceId.make("codex")] },
+      undefined,
+    ],
+    [
+      "leaves an excluded subscription in Auto",
+      [subscription("codex", "codex", 80, 5), subscription("claude", "claudeAgent", 60, 3)],
+      { mode: "auto" as const, excludedInstanceIds: [ProviderInstanceId.make("codex")] },
+      "claude",
+    ],
+    [
+      "skips limits read long ago",
+      [
+        subscription("codex", "codex", 50, 5),
+        subscription("claude", "claudeAgent", 82, 0.5, {
+          usageLimits: { ...claude.usageLimits!, checkedAt: "2026-09-02T12:00:00.000Z" },
+        }),
+      ],
+      {},
+      undefined,
+    ],
+    [
+      "skips a signed-out subscription",
+      [
+        subscription("codex", "codex", 50, 5),
+        { ...claude, auth: { status: "unauthenticated" as const } },
+      ],
+      {},
+      undefined,
+    ],
+    ["leaves an unmetered provider alone", [provider({}), claude], {}, undefined],
+  ])("%s", (_name, providers, smartRouting, expected) => {
+    expect(route(providers, smartRouting)).toBe(expected);
+  });
+  it("routes new threads only in auto, and never an explicit pick", () => {
+    const providers = [subscription("codex", "codex", 50, 5), claude];
+    const resolve = (mode: "suggest" | "auto", explicitSelection: typeof codex | null = null) =>
+      resolveNewThreadModelSelection({
+        defaultSelection: codex,
+        explicitSelection,
+        fallbackSelection: null,
+        providers,
+        settings: {
+          ...settings,
+          smartRouting: { ...DEFAULT_SERVER_SETTINGS.smartRouting, mode },
+        },
+        now,
+      }).selection;
+    expect(resolve("auto")).toEqual({ instanceId: "claude", model: "opus" });
+    expect(resolve("suggest")).toEqual(codex);
+    expect(resolve("auto", codex)).toEqual(codex);
+  });
+  it("keeps the same model when the other subscription has it", () => {
+    const business = subscription("business", "codex", 90, 0.5, {
+      models: [model("sol", true), model("astra")],
+    });
+    const { target } = routeSubscriptions({
+      providers: [subscription("codex", "codex", 50, 5), business],
+      settings,
+      projectId: null,
+      current: codex,
+      now,
+    });
+    expect(target?.selection).toEqual({ instanceId: "business", model: "astra" });
+  });
 });
 
 describe("pace", () => {

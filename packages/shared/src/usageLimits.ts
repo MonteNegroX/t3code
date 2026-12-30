@@ -24,6 +24,13 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
+import {
+  findProviderModel,
+  firstListedModel,
+  isModelHidden,
+  isProviderRunnable,
+} from "./listedModels.ts";
+import { normalizeSelectionOptions } from "./model.ts";
 
 const MINUTE = 60_000;
 
@@ -53,6 +60,23 @@ export function windowLimitsModel(
   if (!window.id.startsWith(SCOPED_WINDOW_PREFIX)) return true;
   return model !== null && scopeToken(model).includes(window.id.slice(SCOPED_WINDOW_PREFIX.length));
 }
+
+/** `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets. */
+function antigravityWindowLimitsModel(
+  provider: ServerProvider,
+  window: Pick<ServerProviderUsageWindow, "id">,
+  model: string,
+): boolean {
+  // A saved default is an alias of the model the instance advertises as its default.
+  const slug = provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model;
+  const family = slug.match(/^(gemini|claude|gpt)-/)?.[1];
+  const pool = window.id.match(/^(gemini|3p)-/)?.[1];
+  return (
+    pool === undefined || family === undefined || (pool === "gemini") === (family === "gemini")
+  );
+}
+
+const CURSOR_AUTO_POOL_MODEL = /^(auto|default|grok|composer)/;
 
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
@@ -128,21 +152,10 @@ export function exhaustedUsageWindow(
         !windows.some(({ id }) => id === "autoPercentUsed")
           ? exhausted.find((window) => window.id === "totalPercentUsed")
           : undefined;
-      return total ?? (/^(auto|default|grok|composer)/.test(model) ? auto && api : api);
+      return total ?? (CURSOR_AUTO_POOL_MODEL.test(model) ? auto && api : api);
     }
     case "antigravity": {
-      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
-      // A saved default is an alias of the model the instance advertises as its default.
-      const slug = provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model;
-      const family = slug.match(/^(gemini|claude|gpt)-/)?.[1];
-      return exhausted.find((window) => {
-        const pool = window.id.match(/^(gemini|3p)-/)?.[1];
-        return (
-          pool === undefined ||
-          family === undefined ||
-          (pool === "gemini") === (family === "gemini")
-        );
-      });
+      return exhausted.find((window) => antigravityWindowLimitsModel(provider, window, model));
     }
     case "opencode":
       return exhausted.find(
@@ -163,8 +176,19 @@ export function resolveNewThreadModelSelection(input: {
   readonly projectId?: ProjectId | null;
 }) {
   const selection = input.explicitSelection ?? input.defaultSelection;
-  const unchanged = { selection, fallback: null };
-  if (input.explicitSelection || !selection || !input.fallbackSelection) return unchanged;
+  const unchanged = { selection, fallback: null, routed: false };
+  if (input.explicitSelection || !selection) return unchanged;
+  if (input.settings?.smartRouting.mode === "auto") {
+    const { target } = routeSubscriptions({
+      providers: input.providers,
+      settings: input.settings,
+      projectId: input.projectId ?? null,
+      current: selection,
+      now: input.now,
+    });
+    if (target) return { selection: target.selection, fallback: null, routed: true };
+  }
+  if (!input.fallbackSelection) return unchanged;
   const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
   const window = exhaustedUsageWindow(provider, input.now, selection.model);
   const fallback = input.providers.find(
@@ -189,6 +213,7 @@ export function resolveNewThreadModelSelection(input: {
   return {
     selection: input.fallbackSelection,
     fallback: { provider, resetsAt: window.resetsAt ?? null },
+    routed: false,
   };
 }
 
@@ -1056,6 +1081,190 @@ function paceOfShares(usedPercent: number, elapsed: number): LimitPace {
   if (gap > 5) return "ahead";
   if (gap < -5) return "under";
   return "on";
+}
+
+export const ROUTING_RESERVE_PERCENT = 15;
+/** How many points of unused limit another subscription must be ahead by before a task moves. */
+const ROUTING_SWITCH_POINTS = 15;
+/** Clients and hosts refresh limits every few minutes; older numbers may hide a day of spending. */
+const ROUTING_STALE_AFTER = 6 * 60 * MINUTE;
+
+export interface RoutingCandidate {
+  readonly provider: ServerProvider;
+  /** What a task sent here would run on. */
+  readonly selection: ModelSelection;
+  readonly session: ServerProviderUsageWindow | null;
+  /** The longer window with the least headroom, which decides the ranking. */
+  readonly longest: ServerProviderUsageWindow | null;
+  /** Points of limit left beyond what even spending would leave; negative is ahead of pace. */
+  readonly headroom: number | null;
+  readonly state: "ready" | "reserve" | "exhausted" | "stale" | "excluded";
+}
+
+export interface SubscriptionRoute {
+  /** Subscriptions with known limits, best first. */
+  readonly candidates: ReadonlyArray<RoutingCandidate>;
+  readonly current: RoutingCandidate | null;
+  /** Where the next task should go instead of the current subscription. */
+  readonly target: RoutingCandidate | null;
+}
+
+function windowsLimitingModel(provider: ServerProvider, model: string) {
+  const windows = planUsageWindows(provider.driver, provider.usageLimits?.windows ?? []).filter(
+    (window) =>
+      (window.modelIds === undefined || window.modelIds.includes(model)) &&
+      (window.providerIds === undefined || window.providerIds.includes(model.split("/")[0] ?? "")),
+  );
+  switch (provider.driver) {
+    case "claudeAgent": {
+      const plan = windows.filter((window) => window.id !== "monthly_spend");
+      return (plan.length > 0 ? plan : windows).filter((window) =>
+        windowLimitsModel(window, model),
+      );
+    }
+    case "cursor": {
+      const pool = CURSOR_AUTO_POOL_MODEL.test(model) ? "autoPercentUsed" : "apiPercentUsed";
+      const own = windows.filter(({ id }) => id === pool);
+      return own.length > 0 ? own : windows.filter(({ id }) => id === "totalPercentUsed");
+    }
+    case "antigravity":
+      return windows.filter((window) => antigravityWindowLimitsModel(provider, window, model));
+    case "opencode":
+      return windows.filter(
+        (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
+      );
+    default:
+      return windows;
+  }
+}
+
+/** A window past its reset is full again and starts with the next task. */
+function windowAsOfNow(window: ServerProviderUsageWindow, now: number): ServerProviderUsageWindow {
+  const resetsAt = resetMillis(window);
+  if (resetsAt === null || resetsAt > now) return window;
+  const { resetsAt: _elapsed, ...rest } = window;
+  return { ...rest, usedPercent: 0 };
+}
+
+function windowHeadroom(window: ServerProviderUsageWindow, now: number): number | null {
+  const elapsed = elapsedShare(window, now);
+  if (elapsed !== null) return Math.round(elapsed * 100 - window.usedPercent);
+  return window.usedPercent === 0 ? 0 : null;
+}
+
+/** The model a task keeps when it moves: the same one, else the user's saved one, else the default. */
+function routedSelection(
+  provider: ServerProvider,
+  settings: ServerSettings,
+  projectId: ProjectId | null,
+  current: ModelSelection | null,
+): ModelSelection | null {
+  if (current?.instanceId === provider.instanceId) return current;
+  const { instanceId } = provider;
+  const listed = (model: string) => {
+    const known = findProviderModel(provider, model);
+    return known && !isModelHidden(settings, provider, model) ? known : undefined;
+  };
+  const same = current ? listed(current.model) : undefined;
+  if (current && same) {
+    const options = same.capabilities ? current.options : undefined;
+    return normalizeSelectionOptions(
+      { instanceId, model: same.slug, ...(options ? { options } : {}) },
+      provider.driver,
+      same.capabilities,
+    );
+  }
+  const saved = [settings.defaultModelSelection, settings.fallbackModelSelection].find(
+    (selection) => selection?.instanceId === instanceId && listed(selection.model),
+  );
+  return saved ?? firstListedModel({ settings, providers: [provider] }, projectId, instanceId);
+}
+
+function routingCandidate(
+  provider: ServerProvider,
+  selection: ModelSelection,
+  settings: ServerSettings,
+  now: number,
+): RoutingCandidate | null {
+  const limits = provider.usageLimits;
+  if (!limits) return null;
+  const windows = windowsLimitingModel(provider, selection.model).map((window) =>
+    windowAsOfNow(window, now),
+  );
+  if (windows.length === 0) return null;
+  const session = windows.find(({ kind }) => kind === "session") ?? null;
+  const headroomOf = (window: ServerProviderUsageWindow) =>
+    windowHeadroom(window, now) ?? Number.POSITIVE_INFINITY;
+  const longest =
+    windows
+      .filter(({ kind }) => kind !== "session")
+      .sort((a, b) => headroomOf(a) - headroomOf(b))[0] ?? null;
+  const ranking = longest ?? session;
+  const remaining = Math.min(...windows.map(remainingPercent));
+  const { keepReserve, excludedInstanceIds } = settings.smartRouting;
+  const state = excludedInstanceIds.includes(provider.instanceId)
+    ? "excluded"
+    : now - Date.parse(limits.checkedAt) > ROUTING_STALE_AFTER
+      ? "stale"
+      : remaining <= 0
+        ? "exhausted"
+        : keepReserve && remaining < ROUTING_RESERVE_PERCENT
+          ? "reserve"
+          : "ready";
+  return {
+    provider,
+    selection,
+    session,
+    longest,
+    headroom: ranking ? windowHeadroom(ranking, now) : null,
+    state,
+  };
+}
+
+/**
+ * Ranks subscriptions by headroom, so an allowance about to reset unspent is used first. The
+ * current one keeps the task unless it is nearly spent or another is clearly further under pace.
+ */
+export function routeSubscriptions(input: {
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly settings: ServerSettings;
+  readonly projectId: ProjectId | null;
+  readonly current: ModelSelection | null;
+  readonly now: number;
+}): SubscriptionRoute {
+  const { settings, projectId, now } = input;
+  const candidates = input.providers
+    .flatMap((provider) => {
+      if (
+        !provider.enabled ||
+        provider.status === "error" ||
+        !isProviderRunnable({ settings }, projectId, provider)
+      ) {
+        return [];
+      }
+      const selection = routedSelection(provider, settings, projectId, input.current);
+      const candidate = selection && routingCandidate(provider, selection, settings, now);
+      return candidate ? [candidate] : [];
+    })
+    .sort(
+      (a, b) =>
+        Number(b.state === "ready") - Number(a.state === "ready") ||
+        (b.headroom ?? Number.NEGATIVE_INFINITY) - (a.headroom ?? Number.NEGATIVE_INFINITY),
+    );
+  const current =
+    candidates.find(({ provider }) => provider.instanceId === input.current?.instanceId) ?? null;
+  const best = candidates.find(({ state, headroom }) => state === "ready" && headroom !== null);
+  if (!best || !current || best === current) return { candidates, current, target: null };
+  const mustMove =
+    current.state === "reserve" ||
+    current.state === "exhausted" ||
+    // In the other modes the user chose this subscription, so excluding it silences the advice.
+    (current.state === "excluded" && settings.smartRouting.mode === "auto");
+  const clearlyBetter =
+    current.state === "ready" &&
+    current.headroom !== null &&
+    (best.headroom ?? 0) - current.headroom >= ROUTING_SWITCH_POINTS;
+  return { candidates, current, target: mustMove || clearlyBetter ? best : null };
 }
 
 /** One redeemable reset as clients offer it; `input` already names the chosen credit. */

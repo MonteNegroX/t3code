@@ -11,12 +11,12 @@ import {
   ComposerModelPicker,
   type RuntimeModeOption,
 } from "./ComposerFooterControls";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import type { EffortDisplay } from "@t3tools/contracts/settings";
+import type { EffortDisplay, ServerSettings } from "@t3tools/contracts/settings";
 import { cn } from "~/lib/utils";
 import { resolveComposerTraitsInput } from "./composerProviderState";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
@@ -28,6 +28,13 @@ import {
 } from "./ComposerModelEffort";
 import type { useComposerProviderModel } from "./useComposerProviderModel";
 import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
+import {
+  type AutoRoutingScope,
+  SMART_ROUTING_MODE_LABELS,
+  SmartRoutingPanel,
+} from "./SmartRoutingPanel";
+import { useAutoRoutedDraft, useSubscriptionRoute } from "./useSmartRouting";
+import { useComposerDraftStore } from "../../composerDraftStore";
 
 /**
  * The composer footer controls: the model picker (which also holds effort, speed and
@@ -72,6 +79,9 @@ export function ComposerControlsBar(props: {
   multipleModelSelections: ChatComposerProps["multipleModelSelections"];
   onMultipleModelSelectionsChange: ChatComposerProps["onMultipleModelSelectionsChange"];
   selectedModelSelection: ModelSelection;
+  settings: ServerSettings;
+  projectId: ProjectId | null;
+  autoRoutingScope: AutoRoutingScope;
   onProviderModelSelect: ChatComposerProps["onProviderModelSelect"];
   activeThreadModelSelection: ChatComposerProps["activeThreadModelSelection"];
   selectedModelForPickerWithCustomFallback: string;
@@ -117,6 +127,9 @@ export function ComposerControlsBar(props: {
     multipleModelSelections,
     onMultipleModelSelectionsChange,
     selectedModelSelection,
+    settings,
+    projectId,
+    autoRoutingScope,
     onProviderModelSelect,
     activeThreadModelSelection,
     selectedModelForPickerWithCustomFallback,
@@ -163,6 +176,43 @@ export function ComposerControlsBar(props: {
     promptUltrathink,
     onPromptEdit,
   });
+  const { mode: routingMode } = settings.smartRouting;
+  const route = useSubscriptionRoute({
+    providers: providerInstanceEntries.map((entry) => entry.snapshot),
+    settings,
+    projectId,
+    current: selectedModelSelection,
+  });
+  const routeTarget = route.target;
+  const setDraftModelSelection = useComposerDraftStore((store) => store.setModelSelection);
+  const followsAuto = routingMode === "auto" && autoRoutingScope === "follows";
+  useAutoRoutedDraft({
+    draftId,
+    enabled: followsAuto && multipleModelSelections === null && !isSendBusy,
+    target: routeTarget?.selection ?? null,
+  });
+  const routeTargetEntry = providerInstanceEntries.find(
+    (entry) => entry.instanceId === routeTarget?.provider.instanceId,
+  );
+  const lockedOut =
+    lockedProvider !== null &&
+    routeTargetEntry !== undefined &&
+    (routeTargetEntry.driverKind !== lockedProvider ||
+      (lockedContinuationGroupKey !== null &&
+        routeTargetEntry.continuationGroupKey !== lockedContinuationGroupKey));
+  const switchBlockedReason =
+    routeTarget === null
+      ? null
+      : lockedOut
+        ? gt`This thread cannot change providers. Start a new thread to switch.`
+        : getModelDisabledReason(routeTarget.provider.instanceId, routeTarget.selection.model);
+  const routingTriggerLabel =
+    routingMode === "off" || (routingMode === "auto" && autoRoutingScope !== "follows")
+      ? null
+      : `${m(SMART_ROUTING_MODE_LABELS[routingMode])} · ${
+          providerInstanceEntries.find((entry) => entry.instanceId === selectedInstanceId)
+            ?.displayName ?? selectedInstanceId
+        }`;
   const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m);
   const restingBlockDefs = showModeBlock
     ? [
@@ -218,6 +268,41 @@ export function ComposerControlsBar(props: {
         MODEL_TRIGGER_STATES,
         composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13",
       )}
+      routing={{
+        triggerLabel: routingTriggerLabel,
+        recommendation:
+          routingMode !== "off" &&
+          autoRoutingScope !== "picked" &&
+          !followsAuto &&
+          routeTargetEntry !== undefined &&
+          switchBlockedReason === null
+            ? gt`${{ target: routeTargetEntry.displayName }} has more unused limit`
+            : null,
+        opensFirst: routingMode !== "off",
+        renderPanel: ({ showModels, close }) => (
+          <SmartRoutingPanel
+            environmentId={environmentId}
+            settings={settings.smartRouting}
+            route={route}
+            now={route.now}
+            instanceEntries={providerInstanceEntries}
+            currentInstanceId={selectedInstanceId}
+            scope={autoRoutingScope}
+            switchBlockedReason={switchBlockedReason}
+            onSwitch={(target) => {
+              onProviderModelSelect(target.provider.instanceId, target.selection.model);
+              close();
+            }}
+            onFollowAuto={() => {
+              if (draftId === null) return;
+              setDraftModelSelection(draftId, routeTarget?.selection ?? selectedModelSelection, {
+                replaceOptions: true,
+              });
+            }}
+            onShowModels={showModels}
+          />
+        ),
+      }}
       triggerSuffix={effort.suffix}
       triggerDetail={effort.detail}
       triggerShortcuts={

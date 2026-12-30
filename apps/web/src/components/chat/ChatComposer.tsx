@@ -3558,6 +3558,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         multipleModelSelections={multipleModelSelections}
         onMultipleModelSelectionsChange={handleMultipleModelSelectionsChangeStable}
         selectedModelSelection={selectedModelSelection}
+        settings={settings}
+        projectId={activeProjectId}
+        autoRoutingScope={
+          routeKind !== "draft" || draftId === null
+            ? "started"
+            : composerDraft?.modelSelectionExplicit === true
+              ? "picked"
+              : "follows"
+        }
         onProviderModelSelect={onProviderModelSelect}
         activeThreadModelSelection={activeThreadModelSelection}
         selectedModelForPickerWithCustomFallback={selectedModelForPickerWithCustomFallback}

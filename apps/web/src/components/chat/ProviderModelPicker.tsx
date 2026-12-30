@@ -16,6 +16,7 @@ import {
 } from "react";
 import { Badge } from "../ui/badge";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { observeResize } from "~/lib/observeResize";
 import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
@@ -57,7 +58,7 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
     return (
       isElementOfAnyWindow(target) &&
       target.closest(
-        "[data-model-picker-content], [data-model-picker-effort], [data-model-picker-option-menu]",
+        "[data-model-picker-content], [data-model-picker-routing], [data-model-picker-effort], [data-model-picker-option-menu]",
       )
     );
   };
@@ -90,6 +91,16 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
     body.style.overflow = previousBodyOverflow;
     body.style.paddingRight = previousBodyPaddingRight;
   };
+}
+
+export interface ModelPickerRouting {
+  /** Replaces the model name on the trigger while a routing mode is on. */
+  readonly triggerLabel: string | null;
+  /** Marks the trigger when another subscription is the better choice. */
+  readonly recommendation: string | null;
+  /** Opens the picker on the routing view instead of the model list. */
+  readonly opensFirst: boolean;
+  readonly renderPanel: (view: { showModels: () => void; close: () => void }) => ReactNode;
 }
 
 /** What a docked effort column needs from its picker: the model it serves. */
@@ -137,10 +148,18 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
    */
   effortColumn?: ReactNode;
   footer?: ReactNode;
+  routing?: ModelPickerRouting | undefined;
 }) {
   const composerFloatingLayerProps = useComposerMenuProps();
   const [uncontrolledIsMenuOpen, setUncontrolledIsMenuOpen] = useState(false);
   const isMenuOpen = props.open ?? uncontrolledIsMenuOpen;
+  // Null until the user or a shortcut changes the view of this open.
+  const [pickedView, setPickedView] = useState<"routing" | "models" | null>(null);
+  const routing = props.selectedModels === undefined ? props.routing : undefined;
+  const showsRouting =
+    routing !== undefined &&
+    (pickedView ?? (routing.opensFirst ? "routing" : "models")) === "routing";
+  const [routingHeight, setRoutingHeight] = useState(0);
   const registry = useContext(RegistryContext);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -226,6 +245,15 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     return row != null;
   };
   const openTarget = (target: "effort" | "permissions") => {
+    if (showsRouting) {
+      setPickedView("models");
+      // The column and footer render on commit.
+      window.requestAnimationFrame(() => focusTarget(target));
+      return;
+    }
+    focusTarget(target);
+  };
+  const focusTarget = (target: "effort" | "permissions") => {
     if (target === "effort") {
       focusEffort("any");
       return;
@@ -295,6 +323,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const allModelNames = selectedEntries
     ? selectedEntries.map((selection) => selection.fullLabel).join(", ") || gt`Choose models`
     : undefined;
+  const routedLabel = props.triggerLabel === undefined ? (routing?.triggerLabel ?? null) : null;
   const triggerTooltipContent = [
     props.triggerLabel ?? allModelNames ?? triggerLabel,
     props.triggerDetail,
@@ -303,7 +332,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     .filter(Boolean)
     .join(" · ");
 
-  const triggerText = props.triggerLabel ?? multipleLabel ?? triggerTitle;
+  const triggerText = props.triggerLabel ?? multipleLabel ?? routedLabel ?? triggerTitle;
   const triggerTextProps = {
     className: cn(
       "min-w-0 flex-1 overflow-hidden truncate",
@@ -335,6 +364,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       modelOptionsByInstance={props.modelOptionsByInstance}
       terminalOpen={props.terminalOpen ?? false}
       onRequestClose={() => setIsMenuOpen(false)}
+      {...(routing ? { onOpenRouting: () => setPickedView("routing") } : {})}
       {...(props.onOpenProviderSetup ? { onOpenProviderSetup: props.onOpenProviderSetup } : {})}
       {...(props.onAddProvider
         ? {
@@ -374,17 +404,22 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         setIsMenuOpen(open);
       }}
       onOpenChangeComplete={(open) => {
+        if (!open) setPickedView(null);
         const target = takeOpenTarget(triggerRef.current);
         if (open && docked && target) openTarget(target);
       }}
     >
       <PopoverTrigger
+        // The popup keeps the size it was placed with until its payload changes.
+        payload={showsRouting ? `routing:${routingHeight}` : "models"}
         render={
           <ComposerControl
             ref={triggerRef}
             aria-label={[
+              routedLabel,
               props.triggerAriaLabel ?? props.triggerLabel ?? allModelNames ?? triggerLabel,
               props.triggerDetail,
+              routing?.recommendation,
             ]
               .filter(Boolean)
               .join(", ")}
@@ -472,7 +507,14 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               {triggerText}
             </SharedTooltipTrigger>
           )}
-          {props.triggerSuffix}
+          {routedLabel === null ? props.triggerSuffix : null}
+          {routing?.recommendation ? (
+            <span
+              aria-hidden
+              data-smart-routing-recommendation
+              className="size-1.5 shrink-0 rounded-full bg-success"
+            />
+          ) : null}
           {selectedModel?.isUnavailable && !selectedEntries && props.triggerLabel === undefined ? (
             <Badge variant="outline" size="sm">
               <T context="badge on a model that cannot be selected">Unavailable</T>
@@ -491,7 +533,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             unlock?.();
           };
         }}
-        initialFocus={isCoarsePointer ? popupRef : searchInputRef}
+        initialFocus={isCoarsePointer || showsRouting ? popupRef : searchInputRef}
         align={props.popupAlign ?? "start"}
         // Docked, the popup opens above the composer and slides over it when that space is short,
         // so a short window gets its full height (Floating UI sizes to the viewport) instead of a sliver.
@@ -502,7 +544,20 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         padding="none"
         touchBackdrop
       >
-        {props.effortColumn ? (
+        {showsRouting ? (
+          <div
+            ref={(panel) =>
+              panel
+                ? observeResize(panel, () => setRoutingHeight(Math.round(panel.offsetHeight)))
+                : undefined
+            }
+          >
+            {routing.renderPanel({
+              showModels: () => setPickedView("models"),
+              close: () => setIsMenuOpen(false),
+            })}
+          </div>
+        ) : props.effortColumn ? (
           <DockedPickerContext value={{ modelLabel: triggerTitle }}>
             <div className="flex max-h-(--available-height) max-w-(--available-width) flex-col">
               {/* One fixed height, so a model with more options never resizes the popup. Short
@@ -529,7 +584,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         ) : (
           picker
         )}
-        {props.selectedModels === undefined && !docked ? (
+        {props.selectedModels === undefined && !docked && !showsRouting ? (
           <ChatGptSharingControl provider={activeEntry?.snapshot ?? null} />
         ) : null}
       </PopoverPopup>
