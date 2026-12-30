@@ -2,7 +2,7 @@ import { Toolbar } from "@base-ui/react/toolbar";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { memo, type Dispatch, type SetStateAction, useLayoutEffect, useRef, useState } from "react";
 import { msg, T, useMessages } from "gt-react";
-import { PlusIcon, StarIcon } from "lucide-react";
+import { PlusIcon, RouteIcon, StarIcon } from "lucide-react";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
@@ -152,6 +152,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   getDisabledInstanceTooltip?: (entry: ProviderInstanceEntry) => string;
   /** Pins an Add provider action under the scrolling provider list. */
   onAddProvider?: () => void;
+  onOpenRouting?: () => void;
 }) {
   const m = useMessages();
   const showFavorites = props.showFavorites ?? true;
@@ -202,6 +203,29 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
               className="pointer-events-none absolute right-1 z-10 h-5 w-0.75 rounded-full bg-primary transition-[top] duration-200 ease-out forced-colors:bg-[Highlight] motion-reduce:transition-none"
               style={{ top: selectedIndicatorTop }}
             />
+          ) : null}
+          {props.onOpenRouting ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Toolbar.Button
+                    className={RAIL_BUTTON_CLASS_NAME}
+                    onClick={props.onOpenRouting}
+                    type="button"
+                    aria-label={m(msg("Smart Routing"))}
+                  >
+                    <RouteIcon className="size-5 shrink-0" aria-hidden />
+                  </Toolbar.Button>
+                }
+              />
+              <TooltipPopup
+                side={PICKER_TOOLTIP_SIDE}
+                sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
+                align="center"
+              >
+                <T>Smart Routing</T>
+              </TooltipPopup>
+            </Tooltip>
           ) : null}
           {showFavorites ? (
             <>

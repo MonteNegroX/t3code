@@ -1542,6 +1542,21 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
   return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
+export const SmartRoutingMode = Schema.Literals(["off", "notify", "suggest", "auto"]);
+export type SmartRoutingMode = typeof SmartRoutingMode.Type;
+
+export const SmartRoutingSettings = Schema.Struct({
+  mode: SmartRoutingMode.pipe(Schema.withDecodingDefault(Effect.succeed("off"))),
+  /** Tasks leave a subscription before its last few percent are spent. */
+  keepReserve: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Subscriptions that tasks are never routed to or away from. */
+  excludedInstanceIds: Schema.Array(ProviderInstanceId).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+});
+export type SmartRoutingSettings = typeof SmartRoutingSettings.Type;
+const DEFAULT_SMART_ROUTING_SETTINGS: typeof SmartRoutingSettings.Encoded = {};
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1624,6 +1639,9 @@ export const ServerSettings = Schema.Struct({
   ),
   fallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  smartRouting: SmartRoutingSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SMART_ROUTING_SETTINGS)),
   ),
   defaultRuntimeMode: RuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
@@ -2427,6 +2445,13 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  smartRouting: Schema.optionalKey(
+    Schema.Struct({
+      mode: Schema.optionalKey(SmartRoutingMode),
+      keepReserve: Schema.optionalKey(Schema.Boolean),
+      excludedInstanceIds: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
+    }),
+  ),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(
